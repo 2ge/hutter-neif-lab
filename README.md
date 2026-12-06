@@ -64,7 +64,9 @@ tools/offline/   SEMCACHE key/LSH studies on a dump of cache keys, weight-entrop
 results/server/  Hetzner curves (main 0->46 MB, waves, long runs) + fork_results.txt
 results/local/   local curves (reference 22 MB, m30, m30s, p256, f15, ...)
 results/offline/ logs of the offline studies
-docs/            fork lab how-to, all experiments in detail, lessons, related work
+docs/            fork-lab.md, experiments.md (all numbers), lessons.md, related-work.md,
+                 ideas.md (every idea we proposed, incl. untested), lab-notebook.md (full
+                 chronological log of the project), summary.md
 ```
 
 ## How to use the fork lab
