@@ -1,0 +1,6 @@
+base     L24B18M15 flips=3 n=2000 recall@32=0.349 cand=1163 bits/byte=3.4867
+lda64i8  L24B18M15 flips=3 n=2000 recall@32=0.316 cand=1116 bits/byte=3.3530
+base     L16B16M15 flips=3 n=2000 recall@32=0.192 cand=858 bits/byte=3.7419
+lda64i8  L16B16M15 flips=3 n=2000 recall@32=0.186 cand=823 bits/byte=3.5759
+base     L16B18M30 flips=3 n=2000 recall@32=0.404 cand=1467 bits/byte=3.4776
+lda64i8  L16B18M30 flips=3 n=2000 recall@32=0.377 cand=1432 bits/byte=3.3397

@@ -1,0 +1,7 @@
+base     flips=3 n=2000 recall@32=0.275 cand=795 bits/byte=3.5717
+base     flips=4 n=2000 recall@32=0.302 cand=985 bits/byte=3.5384
+base     flips=6 n=2000 recall@32=0.339 cand=1358 bits/byte=3.5109
+Traceback (most recent call last):
+  File "./exp/n9dump/lsh_recall.py", line 37, in <module>
+    hd = ((kd @ H.T) > 0).reshape(len(kd), kL, kB).astype(np.int64) @ bw   # (n, kL)
+numpy._core._exceptions._ArrayMemoryError: Unable to allocate 4.81 GiB for an array with shape (2240913, 16, 18) and data type int64

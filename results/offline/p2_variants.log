@@ -1,0 +1,6 @@
+base     balance L16B18M15 flips=3 n=2000 recall@32=0.276 cand=794 bits/byte=3.5527
+lda64i8  balance L16B18M15 flips=3 n=2000 recall@32=0.310 cand=753 bits/byte=3.4521
+base     rot L16B18M15 flips=3 n=2000 recall@32=0.242 cand=807 bits/byte=3.5745
+lda64i8  rot L16B18M15 flips=3 n=2000 recall@32=0.252 cand=775 bits/byte=3.4160
+base     soar L16B18M15 flips=3 n=2000 recall@32=0.252 cand=782 bits/byte=3.5947
+lda64i8  soar L16B18M15 flips=3 n=2000 recall@32=0.233 cand=742 bits/byte=3.5001

@@ -1,0 +1,4 @@
+# wave f15b (build kFlipMax 15): forks at 22 MB (after f15's 14 MB forks end), 4 MB windows; N 26.5 MB >= 26
+22000000 4000000 flips6 semflip=7
+22000000 4000000 flips10 semflip=11
+22000000 4000000 flips15 semflip=16

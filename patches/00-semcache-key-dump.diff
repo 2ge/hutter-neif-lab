@@ -1,0 +1,108 @@
+diff -ruN baseline/src/src/predictor.cpp n9dump/src/src/predictor.cpp
+--- a/predictor.cpp	2026-12-03 15:03:26.329400074 +0000
++++ b/predictor.cpp	2026-12-04 01:40:44.019311575 +0000
+@@ -975,6 +975,27 @@
+       _mm256_store_si256((__m256i*)(q + c), _mm256_permutevar8x32_epi32(b, perm));
+     }
+   }
++  // exp n9dump: one record per looked-up / stored byte (screen builds only):
++  // int8 key input q[192], p1 x 65535 (u16), stream position (u32), flags (u8)
++  {
++    static FILE* dumpf = nullptr;
++    static int dump_init = 0;
++    if (!dump_init) {
++      dump_init = 1;
++      const char* dp = getenv("NEIF_SEM_DUMP");
++      if (dp) dumpf = fopen(dp, "wb");
++    }
++    if (dumpf) {
++      uint8_t rec[192 + 2 + 4 + 1];
++      memcpy(rec, q, 192);
++      const uint16_t pq = (uint16_t)(p1 * 65535.0);
++      const uint32_t ps = (uint32_t)spos;
++      memcpy(rec + 192, &pq, 2);
++      memcpy(rec + 194, &ps, 4);
++      rec[198] = (uint8_t)((q_ok ? 1 : 0) | (s_ok ? 2 : 0));
++      fwrite(rec, 1, sizeof rec, dumpf);
++    }
++  }
+   int32_t y[kD];
+   SemDotPm1<192>(&s.proj[0][0], kD, q, y);
+   int32_t ym = 0;
+diff -ruN baseline/src/src/runner.cpp n9dump/src/src/runner.cpp
+--- a/runner.cpp	2026-12-03 15:03:26.333400055 +0000
++++ b/runner.cpp	2026-12-04 01:42:00.247611621 +0000
+@@ -747,6 +747,25 @@
+   return true;
+ }
+ 
++
++// ---- screening harness (exp/screen; not part of any release) ----------
++// NEIF_SCREEN_BYTES=N codes only the first N bytes of the coder stream; the
++// stream header still carries the full length, so every length-dependent
++// part of the model behaves as in the full run.  The encoder keeps the coder
++// stream as <output>.stream; the self-extracting decoder writes the decoded
++// prefix to .screen_decoded and stops before the inverse transforms.
++#include <cstdlib>
++static bool g_screen_main = false;   // set only around the main stream's coding
++static unsigned long long ScreenBytes() {
++  if (!g_screen_main) return 0ULL;
++  const char* v = getenv("NEIF_SCREEN_BYTES");
++  return v ? strtoull(v, nullptr, 10) : 0ULL;
++}
++static unsigned long long ScreenLimit(unsigned long long n) {
++  const unsigned long long s = ScreenBytes();
++  return (s && s < n) ? s : n;
++}
++
+ bool RunCompression(bool enable_preprocess, const std::string& input_path,
+     const std::string& temp_path, const std::string& output_path,
+     FILE* dictionary, unsigned long long* input_bytes,
+@@ -821,10 +840,12 @@
+   HUGEPAGE_COLLAPSE("c-init");
+   malloc_trim(0);
+   console_progress::PhaseEnd();   // "pretraining ..." ends here
+-  Compress(temp_bytes, temp_in, data_out, output_bytes, &p);
+-  if (!MetablockInert()) dict_article::Pruefen();
++  Compress(ScreenLimit(temp_bytes), temp_in, data_out, output_bytes, &p);
++  if (!ScreenBytes() && !MetablockInert()) dict_article::Pruefen();
+   fclose(temp_in);
+   fclose(data_out);
++  if (ScreenBytes()) rename(temp_path.c_str(), (output_path + ".stream").c_str());
++  else
+   remove(temp_path.c_str());
+   return true;
+ }
+@@ -856,7 +877,15 @@
+     if (!temp_out) return false;
+ 
+     console_progress::PhaseEnd();   // "pretraining ..." ends here
+-    Decompress(*output_bytes, data_in, temp_out, &p);
++    Decompress(ScreenLimit(*output_bytes), data_in, temp_out, &p);
++    if (ScreenBytes()) {
++      fclose(data_in);
++      fclose(temp_out);
++      rename(temp_path.c_str(), ".screen_decoded");
++      fprintf(stderr, "screen: decoded %llu bytes to .screen_decoded\n",
++              ScreenLimit(*output_bytes));
++      exit(0);
++    }
+     // the inverse transforms of the main run take some minutes
+     if (dictionary_used) console_progress::Phase("postprocessing");
+     p.FreeFxcmMemory();
+@@ -1019,6 +1048,7 @@
+     dictionary = fopen(".dict", "rb");
+     isbn_check::after_at.an = true;
+ 
++    g_screen_main = true;
+     if (!RunDecompression(input_path, temp_path, output_path, dictionary,
+         &input_bytes, &output_bytes,
+         nullptr
+@@ -1133,6 +1163,7 @@
+     // run compression
+     input_path = ".ready4cmix";
+     dictionary = fopen(".dict", "rb");
++    g_screen_main = true;
+     if (!RunCompression(enable_preprocess, input_path, temp_path, output_path,
+         dictionary, &input_bytes, &output_bytes,
+         nullptr

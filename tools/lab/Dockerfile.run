@@ -1,0 +1,2 @@
+FROM neif-build:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends time bc procps linux-tools-common linux-tools-generic && rm -rf /var/lib/apt/lists/*

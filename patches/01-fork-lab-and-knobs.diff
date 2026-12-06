@@ -1,0 +1,582 @@
+diff -ruN baseline/src/src/bit_head.cpp lab/src/src/bit_head.cpp
+--- a/bit_head.cpp	2026-12-03 15:03:26.317400129 +0000
++++ b/bit_head.cpp	2026-12-04 10:33:30.914787888 +0000
+@@ -32,6 +32,7 @@
+ #include <immintrin.h>
+ 
+ #include "bit_head_weights.h"
++#include "lab_knobs.h"   // exp/lab
+ 
+ namespace bit_head {
+ namespace {
+@@ -966,12 +967,15 @@
+              tf_gate::ctx.pages >= (unsigned int)143227) {
+     s.trig = s.i + 1;
+   }
+-  if (s.trig != 0 && s.nbuf == 0) s.NextSlot();
++  bool lab_slot_switch = false;   // exp/lab knob noreset
++  if (s.trig != 0 && s.nbuf == 0) { s.NextSlot(); lab_slot_switch = true; }
+ 
+   // Sequence reset, as in the reference head: the recurrent state is zeroed
+   // at the start of every window of seq bits (seq == 0 would mean never).
+-  if (s.seq > 0 && (s.tbptt ? (s.nbuf == 0)
+-                            : ((s.i % (unsigned long long)s.seq) == 0))) {
++  // exp/lab noreset (after ex-girlfriend 2.0, GPL-3): zero only at a weight-set switch.
++  if (lab::K[lab::kNoReset] ? lab_slot_switch :
++      (s.seq > 0 && (s.tbptt ? (s.nbuf == 0)
++                            : ((s.i % (unsigned long long)s.seq) == 0)))) {
+     for (int r = 0; r < s.cells; ++r) { s.h[r] = 0.0f; s.c[r] = 0.0f; }
+   }
+   // Remember the state the window starts from: the h_prev / c_prev of step 0
+diff -ruN baseline/src/src/lab.h lab/src/src/lab.h
+--- a/lab.h	1970-01-01 00:00:00.000000000 +0000
++++ b/lab.h	2026-12-04 16:57:42.317441488 +0000
+@@ -0,0 +1,300 @@
++// lab.h - the fork lab (exp/lab; screen builds only, never shipped).
++//
++// NEIF_LAB=<plan file>: lines "<at_bytes> <window_bytes> <name> <knobs|->" ('#' = comment).
++// When the main stream reaches <at_bytes>, the process forks one child per line. Each child
++// gets private copies of every written file and of every shared memory mapping, so it cannot
++// disturb the parent. It then sets its knobs, codes <window_bytes> more and writes:
++//   <dir>/<at>_<name>/curve.txt   "<stream bytes> <archive bytes> <seconds>" every 1 MB
++//   <dir>/<at>_<name>/log.txt     its stdout/stderr
++//   <dir>/results.txt             one line per child (bytes in the window, time, rusage, VmHWM)
++// A child named "base*" with knobs "-" must reproduce the parent's bytes exactly.
++// NEIF_LAB_J = max children alive at once (default 1); NEIF_LAB_DIR = output dir (default "lab").
++#ifndef LAB_H_
++#define LAB_H_
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cstdarg>
++#include <cerrno>
++#include <ctime>
++#include <string>
++#include <vector>
++#include <map>
++#include <unistd.h>
++#include <fcntl.h>
++#include <dirent.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <sys/resource.h>
++#include <sys/syscall.h>
++#include "lab_knobs.h"
++
++namespace lab {
++
++struct Job { unsigned long long at, win; std::string name, knobs; };
++static std::vector<Job> g_jobs;
++static int g_init = 0, g_maxj = 1, g_alive = 0;
++static bool g_child = false;
++static int g_sync_w = -1;   // child -> parent: "isolated"
++static unsigned long long g_next_at = ~0ULL, g_end = 0, g_at = 0;
++static long g_tell0 = 0;
++inline unsigned long long g_out = 0;   // Encoder::OutputSize() after the current byte (runner.cpp)
++static FILE* g_curve = nullptr;
++static struct timespec g_t0;
++static std::string g_root, g_dir, g_name, g_knobs;
++
++static double Now() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
++
++static void Log(const char* fmt, ...) {
++  std::string p = g_root + "/lab.log";
++  FILE* f = fopen(p.c_str(), "a");
++  if (!f) return;
++  time_t t = time(nullptr); char ts[32]; strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S", gmtime(&t));
++  fprintf(f, "%s pid=%d %s ", ts, (int)getpid(), g_child ? g_name.c_str() : "parent");
++  va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
++  fputc('\n', f); fclose(f);
++}
++
++static void NextAt() {
++  g_next_at = ~0ULL;
++  for (auto& j : g_jobs) if (j.at < g_next_at && j.at > g_at) g_next_at = j.at;
++}
++
++static void Init() {
++  g_init = 1;
++  const char* plan = getenv("NEIF_LAB");
++  if (!plan) return;
++  const char* d = getenv("NEIF_LAB_DIR"); g_root = d ? d : "lab";
++  mkdir(g_root.c_str(), 0755);
++  const char* j = getenv("NEIF_LAB_J"); g_maxj = j ? atoi(j) : 1; if (g_maxj < 1) g_maxj = 1;
++  FILE* f = fopen(plan, "r");
++  if (!f) { Log("cannot open plan %s", plan); return; }
++  char line[1024];
++  while (fgets(line, sizeof line, f)) {
++    if (line[0] == '#' || line[0] == '\n') continue;
++    unsigned long long at, win; char name[128], knobs[512];
++    if (sscanf(line, "%llu %llu %127s %511s", &at, &win, name, knobs) == 4) {
++      if (!ParseKnobs(knobs)) { Log("plan: unknown knob in '%s' -> line skipped", knobs); continue; }
++      g_jobs.push_back({at, win, name, knobs});
++    }
++  }
++  fclose(f);
++  for (int i = 0; i < kNumKnobs; ++i) K[i] = 0;   // the parent is always the baseline
++  g_at = 0; NextAt();
++  Log("plan %s: %zu jobs, J=%d, first checkpoint %llu", plan, g_jobs.size(), g_maxj, g_next_at);
++}
++
++// Copy the content of a file (sparse-aware) through a NEW open file description, so the
++// shared offset of the original descriptor is never moved.
++static bool CopyFile(int fd, int dst, off_t size) {
++  char path[64]; snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
++  int src = open(path, O_RDONLY);
++  if (src < 0) return false;
++  static char buf[1 << 20];
++  off_t off = 0;
++  while (off < size) {
++    off_t data = lseek(src, off, SEEK_DATA);
++    if (data < 0) break;                       // ENXIO: only a hole remains
++    off_t hole = lseek(src, data, SEEK_HOLE);
++    if (hole < 0) hole = size;
++    for (off_t p = data; p < hole; ) {
++      size_t n = (size_t)((hole - p) < (off_t)sizeof buf ? (hole - p) : (off_t)sizeof buf);
++      ssize_t r = pread(src, buf, n, p);
++      if (r <= 0) { close(src); return false; }
++      if (pwrite(dst, buf, (size_t)r, p) != r) { close(src); return false; }
++      p += r;
++    }
++    off = hole;
++  }
++  close(src);
++  return ftruncate(dst, size) == 0;
++}
++
++// Give the child private copies of everything it shares with the parent.
++static bool Isolate() {
++  std::map<unsigned long, int> ino2fd;   // inode -> private fd (now at the same fd number)
++  std::vector<int> fds;
++  if (DIR* dp = opendir("/proc/self/fd")) {
++    while (dirent* e = readdir(dp)) { int fd = atoi(e->d_name); if (e->d_name[0] != '.' && fd > 2) fds.push_back(fd); }
++    closedir(dp);
++  }
++  for (int fd : fds) {
++    struct stat st;
++    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) continue;
++    char lp[64], target[4096]; snprintf(lp, sizeof lp, "/proc/self/fd/%d", fd);
++    ssize_t tl = readlink(lp, target, sizeof target - 1); if (tl < 0) continue; target[tl] = 0;
++    const int fl = fcntl(fd, F_GETFL);
++    const off_t off = lseek(fd, 0, SEEK_CUR);
++    int nfd = -1;
++    if ((fl & O_ACCMODE) == O_RDONLY) {
++      // /proc/<parent pid>/... (e.g. ppmd_page's statm sensor) must follow the CHILD
++      int ppid_num = 0; char rest[256] = "";
++      if (sscanf(target, "/proc/%d/%255s", &ppid_num, rest) == 2 && ppid_num != (int)getpid()) {
++        std::string self = std::string("/proc/self/") + rest;
++        nfd = open(self.c_str(), O_RDONLY);
++        Log("isolate: fd %d %s -> %s", fd, target, self.c_str());
++      } else
++      nfd = open(lp, O_RDONLY);                // new description, own offset
++      if (nfd < 0) { Log("isolate: reopen fd %d (%s) failed: %s", fd, target, strerror(errno)); return false; }
++    } else {
++      if (!strncmp(target, "/memfd:", 7)) nfd = (int)syscall(SYS_memfd_create, "lab_copy", 0u);
++      else {
++        std::string base = strrchr(target, '/') ? strrchr(target, '/') + 1 : target;
++        for (auto& c : base) if (c == ' ' || c == '(' || c == ')') c = '_';
++        std::string p = g_dir + "/fd" + std::to_string(fd) + "_" + base;
++        nfd = open(p.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
++      }
++      if (nfd < 0 || !CopyFile(fd, nfd, st.st_size)) { Log("isolate: copy fd %d (%s) failed: %s", fd, target, strerror(errno)); return false; }
++      if (fl & O_APPEND) fcntl(nfd, F_SETFL, O_APPEND);
++      ino2fd[(unsigned long)st.st_ino] = fd;
++    }
++    if (off >= 0) lseek(nfd, off, SEEK_SET);
++    if (dup2(nfd, fd) < 0) { Log("isolate: dup2 %d failed", fd); return false; }
++    close(nfd);
++    Log("isolate: fd %d %s %s off=%lld size=%lld", fd, (fl & O_ACCMODE) == O_RDONLY ? "reopen" : "copy", target, (long long)off, (long long)st.st_size);
++  }
++  // shared writable mappings -> remap them onto the private copies (same address, same offset)
++  FILE* m = fopen("/proc/self/maps", "r");
++  if (!m) return false;
++  char line[4096];
++  struct V { unsigned long a, b, pg, ino; int prot; std::string path; };
++  std::vector<V> vs;
++  while (fgets(line, sizeof line, m)) {
++    unsigned long a, b, pg, ino; char perm[8], dev[16]; char path[2048] = "";
++    if (sscanf(line, "%lx-%lx %7s %lx %15s %lu %2047[^\n]", &a, &b, perm, &pg, dev, &ino, path) < 6) continue;
++    if (perm[3] != 's' || perm[1] != 'w') continue;
++    int prot = (perm[0] == 'r' ? PROT_READ : 0) | (perm[1] == 'w' ? PROT_WRITE : 0) | (perm[2] == 'x' ? PROT_EXEC : 0);
++    char* p = path; while (*p == ' ') ++p;
++    vs.push_back({a, b, pg, ino, prot, p});
++  }
++  fclose(m);
++  for (auto& v : vs) {
++    auto it = ino2fd.find(v.ino);
++    if (it == ino2fd.end()) {   // no open fd: copy through /proc/self/map_files
++      char mf[128]; snprintf(mf, sizeof mf, "/proc/self/map_files/%lx-%lx", v.a, v.b);
++      int src = open(mf, O_RDONLY);
++      struct stat st;
++      int nfd = (int)syscall(SYS_memfd_create, "lab_copy_mf", 0u);
++      if (src < 0 || fstat(src, &st) != 0 || nfd < 0) { Log("isolate: map_files %s failed: %s", mf, strerror(errno)); return false; }
++      int keep = dup(src); close(src);
++      if (!CopyFile(keep, nfd, st.st_size)) { Log("isolate: copy %s failed", mf); return false; }
++      close(keep);
++      ino2fd[v.ino] = nfd;
++      it = ino2fd.find(v.ino);
++      Log("isolate: map_files copy of %s ino=%lu size=%lld", v.path.c_str(), v.ino, (long long)st.st_size);
++    }
++    void* r = mmap((void*)v.a, v.b - v.a, v.prot, MAP_SHARED | MAP_FIXED, it->second, (off_t)v.pg);
++    if (r != (void*)v.a) { Log("isolate: remap %lx-%lx failed: %s", v.a, v.b, strerror(errno)); return false; }
++    Log("isolate: remapped %lx-%lx pgoff=%lx %s -> fd %d", v.a, v.b, v.pg, v.path.c_str(), it->second);
++  }
++  return true;
++}
++
++static void Reap(bool block) {
++  int st;
++  pid_t p;
++  while (g_alive > 0 && (p = waitpid(-1, &st, block ? 0 : WNOHANG)) > 0) {
++    --g_alive;
++    Log("child %d ended: %s %d", (int)p, WIFEXITED(st) ? "exit" : "signal", WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st));
++    if (block) break;
++  }
++}
++
++static void StartChild(const Job& j, unsigned long long pos, FILE* os) {
++  g_child = true; g_name = j.name; g_knobs = j.knobs; g_at = pos;
++  g_dir = g_root + "/" + std::to_string(pos) + "_" + j.name;
++  mkdir(g_dir.c_str(), 0755);
++  std::string lg = g_dir + "/log.txt";
++  int lfd = open(lg.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
++  if (lfd >= 0) { dup2(lfd, 1); dup2(lfd, 2); close(lfd); }
++  if (getenv("NEIF_LAB_NOISO")) Log("NOISO: isolation skipped (bisect mode; the parent waits)");
++  else if (!Isolate()) { Log("ISOLATION FAILED -> exit 3"); _exit(3); }
++  // The parent is blocked until this byte arrives: it must not touch the shared
++  // state (PPMd pool memfd, file offsets) while the child copies it (lab_v1/v2 race).
++  if (g_sync_w >= 0) { char ok = 1; if (write(g_sync_w, &ok, 1) != 1) {} close(g_sync_w); g_sync_w = -1; }
++  ParseKnobs(j.knobs.c_str());
++  g_end = pos + j.win;
++  g_tell0 = (long)g_out;
++  g_curve = fopen((g_dir + "/curve.txt").c_str(), "w");
++  g_t0 = {}; clock_gettime(CLOCK_MONOTONIC, &g_t0);
++  Log("start at=%llu win=%llu knobs=%s tell0=%ld", pos, j.win, j.knobs.c_str(), g_tell0);
++}
++
++static void Finish(unsigned long long pos, FILE* os) {
++  const long tell = (long)g_out;
++  struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
++  const double secs = (t.tv_sec - g_t0.tv_sec) + 1e-9 * (t.tv_nsec - g_t0.tv_nsec);
++  struct rusage ru; getrusage(RUSAGE_SELF, &ru);
++  long hwm = 0, rss = 0;
++  if (FILE* s = fopen("/proc/self/status", "r")) {
++    char l[256];
++    while (fgets(l, sizeof l, s)) { sscanf(l, "VmHWM: %ld", &hwm); sscanf(l, "VmRSS: %ld", &rss); }
++    fclose(s);
++  }
++  char res[1024];
++  int n = snprintf(res, sizeof res,
++      "name=%s at=%llu end=%llu knobs=%s bytes=%ld tell0=%ld tell1=%ld secs=%.1f utime=%.1f stime=%.1f minflt=%ld majflt=%ld vmhwm_kib=%ld vmrss_kib=%ld\n",
++      g_name.c_str(), g_at, pos, g_knobs.c_str(), tell - g_tell0, g_tell0, tell, secs,
++      ru.ru_utime.tv_sec + 1e-6 * ru.ru_utime.tv_usec, ru.ru_stime.tv_sec + 1e-6 * ru.ru_stime.tv_usec,
++      ru.ru_minflt, ru.ru_majflt, hwm, rss);
++  int fd = open((g_root + "/results.txt").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
++  if (fd >= 0) { if (write(fd, res, (size_t)n) != n) {} close(fd); }
++  if (g_curve) fclose(g_curve);
++  // the private copies (ppm.page can be GBs at deep checkpoints) are not needed any more
++  if (!getenv("NEIF_LAB_KEEP")) if (DIR* dp = opendir(g_dir.c_str())) {
++    while (dirent* e = readdir(dp)) if (!strncmp(e->d_name, "fd", 2)) unlink((g_dir + "/" + e->d_name).c_str());
++    closedir(dp);
++  }
++  Log("done %s", res);
++  _exit(0);
++}
++
++// Called after every byte of the main stream (pos = bytes coded so far).
++inline void Tick(unsigned long long pos, FILE* os) {
++  if (!g_init) Init();
++  if (g_child) {
++    if (g_curve && pos % 1000000ULL == 0) {
++      fprintf(g_curve, "%llu %llu %.1f\n", pos, g_out, Now() - (g_t0.tv_sec + 1e-9 * g_t0.tv_nsec));
++      fflush(g_curve);
++    }
++    if (pos >= g_end) Finish(pos, os);
++    return;
++  }
++  if (pos % 1000000ULL == 0 && g_alive) Reap(false);
++  if (pos != g_next_at) return;
++  fflush(nullptr);   // nothing buffered in stdio may be written twice
++  for (auto& j : g_jobs) {
++    if (j.at != pos) continue;
++    while (g_alive >= g_maxj) Reap(true);
++    int sp[2];
++    if (pipe(sp) != 0) { Log("pipe failed: %s", strerror(errno)); continue; }
++    pid_t p = fork();
++    if (p == 0) { close(sp[0]); g_sync_w = sp[1]; StartChild(j, pos, os); return; }   // the child goes on coding
++    close(sp[1]);
++    {
++      const double tw = Now(); char ok = 0;
++      const ssize_t r = read(sp[0], &ok, 1);   // wait until the child has its private copies
++      close(sp[0]);
++      Log("child %s isolated after %.2f s (r=%zd ok=%d)", j.name.c_str(), Now() - tw, r, (int)ok);
++    }
++    if (p < 0) { Log("fork failed for %s: %s", j.name.c_str(), strerror(errno)); continue; }
++    ++g_alive;
++    Log("forked %s at %llu -> pid %d", j.name.c_str(), pos, (int)p);
++    if (getenv("NEIF_LAB_NOISO")) Reap(true);   // bisect mode: the child owns the shared state alone
++  }
++  g_at = pos; NextAt();
++  // NEIF_LAB_HANDOFF: the parent leaves after the first checkpoint, so its memory goes to the
++  // child (a child costs ~a full process otherwise: copy-on-write of the model tables).
++  // Local validation within the RAM budget; compare the child with a reference curve.
++  if (getenv("NEIF_LAB_HANDOFF")) { Log("HANDOFF: parent exits at %llu", pos); _exit(0); }
++}
++
++// End of the parent's stream: wait for every child.
++inline void Drain() {
++  if (g_child) return;
++  while (g_alive > 0) Reap(true);
++}
++
++}  // namespace lab
++#endif
+diff -ruN baseline/src/src/lab_knobs.h lab/src/src/lab_knobs.h
+--- a/lab_knobs.h	1970-01-01 00:00:00.000000000 +0000
++++ b/lab_knobs.h	2026-12-04 18:12:49.774993894 +0000
+@@ -0,0 +1,39 @@
++// lab_knobs.h - experiment switches of the fork lab (exp/lab; screen builds only, never shipped).
++// A knob is 0 in the parent (= the baseline) and is set only in a forked child, so the
++// baseline path must stay bit-identical whenever every knob is 0.
++#ifndef LAB_KNOBS_H_
++#define LAB_KNOBS_H_
++#include <cstring>
++#include <cstdlib>
++namespace lab {
++enum Knob {
++  kNoReset = 0,   // BITLSTM: no state reset every 1,024 bits (ex-girlfriend 2.0)
++  kPf2,           // spare: prefetch variants
++  kSemQ,          // SEMCACHE lookup threshold on p(top-1) x1000 (0 = 990)
++  kSemS,          // SEMCACHE store threshold x1000 (0 = 950)
++  kSemT,          // SEMCACHE temperature x1000 (0 = 20)
++  kSemFlip,       // SEMCACHE flipped buckets + 1 (0 = default 3 flips)
++  kSpare6, kSpare7,
++  kNumKnobs
++};
++static const char* const kKnobNames[kNumKnobs] = {
++  "noreset", "pf2", "semq", "sems", "semt", "semflip", "spare6", "spare7"};
++inline int K[kNumKnobs] = {0};
++// "name=val,name=val" or "-" (none). Returns false on an unknown name.
++inline bool ParseKnobs(const char* s) {
++  for (int i = 0; i < kNumKnobs; ++i) K[i] = 0;
++  if (!s || !*s || (s[0] == '-' && !s[1])) return true;
++  char buf[512]; strncpy(buf, s, sizeof buf - 1); buf[sizeof buf - 1] = 0;
++  for (char* tok = strtok(buf, ","); tok; tok = strtok(nullptr, ",")) {
++    char* eq = strchr(tok, '=');
++    int val = 1;
++    if (eq) { *eq = 0; val = atoi(eq + 1); }
++    int found = -1;
++    for (int i = 0; i < kNumKnobs; ++i) if (!strcmp(tok, kKnobNames[i])) found = i;
++    if (found < 0) return false;
++    K[found] = val;
++  }
++  return true;
++}
++}  // namespace lab
++#endif
+diff -ruN baseline/src/src/predictor.cpp lab/src/src/predictor.cpp
+--- a/predictor.cpp	2026-12-03 15:03:26.329400074 +0000
++++ b/predictor.cpp	2026-12-05 06:47:11.749382773 +0000
+@@ -1,3 +1,4 @@
++#include "lab_knobs.h"   // exp/lab
+ #include "meld.h"
+ #include "predictor.h"
+ #include "attributes.h"
+@@ -931,8 +932,8 @@
+   if (!(sum > 0.0)) return;
+   const float cmiss = rest > 0.0 ? (float)(-semantic_cache::Log2(rest / sum)) : 64.0f;
+   const double p1 = 1.0 - exp2(-(double)cmiss);
+-  const bool q_ok = p1 < (double)kQpE3 / 1000.0;   // looked up
+-  const bool s_ok = p1 < (double)kSpE3 / 1000.0;   // stored
++  const bool q_ok = p1 < (double)(lab::K[lab::kSemQ] ? lab::K[lab::kSemQ] : kQpE3) / 1000.0;   // looked up (exp/lab knob semq)
++  const bool s_ok = p1 < (double)(lab::K[lab::kSemS] ? lab::K[lab::kSemS] : kSpE3) / 1000.0;   // stored (exp/lab knob sems)
+   if (!q_ok && !s_ok) return;
+   // 5. key of this byte: the residual behind layer NL-2 minus its running
+   // mean (frozen after kCen counted lookups), int8, +-1 projection, int8
+@@ -997,6 +998,8 @@
+     }
+   }
+   size_t bix[kL * kProbe];
++  const int lab_sf = lab::K[lab::kSemFlip];
++  const int np = 1 + (lab_sf ? (lab_sf - 1 < kFlipMax ? lab_sf - 1 : kFlipMax) : kFlip);   // buckets per table
+   {
+     const uint32_t part = (uint32_t)((((uint64_t)strom_pb + 1u) * 0x9E3779B97F4A7C15ull) >> (64 - kB));
+     int32_t dh[kL * kB];
+@@ -1018,8 +1021,10 @@
+         while (j > 0 && ad[ord[j - 1]] > ad[pp]) { ord[j] = ord[j - 1]; --j; }
+         ord[j] = pp;
+       }
+-      bix[tb * kProbe] = ((size_t)tb << kB) + h;
+-      for (int fl = 1; fl < kProbe; ++fl) bix[tb * kProbe + fl] = ((size_t)tb << kB) + (h ^ (1u << ord[fl - 1]));
++      // exp/lab knob semflip = flips + 1 (0 = kFlip, max kFlipMax); the used buckets lie compact with
++      // stride np = 1 + flips, so with kFlip the order is the original (own, flip 1..kFlip per table)
++      bix[tb * np] = ((size_t)tb << kB) + h;
++      for (int fl = 1; fl < np; ++fl) bix[tb * np + fl] = ((size_t)tb << kB) + (h ^ (1u << ord[fl - 1]));
+     }
+   }
+   // the first buckets of the scan load while the sketch is computed
+@@ -1044,7 +1049,7 @@
+   // sketch distances of the valid entries at least kGap stream bytes back;
+   // counting sort by distance keeps the visiting order on ties, an entry met
+   // again is skipped; the kPre first are re-ranked by the int4 cosine
+-  constexpr int kNB = kL * kProbe;
++  const int kNB = kL * np;
+   const uint64_t oldest = s.nins > kN ? s.nins - kN : 0;
+   const uint64_t enear = spos + 1 >= (uint64_t)kGap ? s.nh[(spos + 1 - kGap) & 4095] : 0;
+   int nc = 0;
+@@ -1175,7 +1180,7 @@
+   // followed ones the byte behind their continuation with exp((s - s_max of
+   // their lookup) / T); the end stage reads every neighbour with its
+   // similarity relative to the s_max of its own lookup and its age
+-  const double tinv = 1000.0 / (double)kTE3;
++  const double tinv = 1000.0 / (double)(lab::K[lab::kSemT] ? lab::K[lab::kSemT] : kTE3);   // exp/lab knob semt
+   double acc[256];
+   int used[kNb], nu = 0;
+   uint8_t has[256] = {};   // bytes in used[]
+@@ -1250,7 +1255,7 @@
+   s.mtop = (tr.mlen > 0 && tr.mbyte == topb) ? 1 : 0;
+   s.ftop = (tr.fa == topb) ? 1 : 0;
+   s.ptop = (tr.pa == topb) ? 1 : 0;
+-  const double tinv = 1000.0 / (double)semantic_cache::kTE3;
++  const double tinv = 1000.0 / (double)(lab::K[lab::kSemT] ? lab::K[lab::kSemT] : semantic_cache::kTE3);   // exp/lab knob semt
+   s.hws = 0.0;
+   for (int j = 0; j < s.nn; ++j) { s.hw[j] = exp(s.asim[j] * 4.0 * tinv); s.hws += s.hw[j]; }
+   // the readouts at temperature T weigh exp(asim / T), which is nw (same
+diff -ruN baseline/src/src/runner.cpp lab/src/src/runner.cpp
+--- a/runner.cpp	2026-12-03 15:03:26.333400055 +0000
++++ b/runner.cpp	2026-12-04 13:06:54.504434393 +0000
+@@ -166,6 +166,7 @@
+ #include "console_progress.h"
+ 
+ #include "selfx_clean.h"
++#include "lab.h"   // exp/lab
+ 
+ void WriteHeaderVocfix(unsigned long long length, bool dictionary_used,
+     FILE* os) {
+@@ -575,6 +576,7 @@
+   (void)p; (void)c;
+ }
+ 
++static void ScreenCurve(unsigned long long pos, FILE* os);   // exp/screen, defined below
+ void Compress(unsigned long long input_bytes, FILE* is,
+     FILE* os, unsigned long long* output_bytes, Predictor* p) {
+   Encoder e(os, p);
+@@ -627,6 +629,8 @@
+       }
+       }
+       AfterStreamByte(p, c);   // the readers of the stream, mirrored in Decompress()
++      lab::g_out = e.OutputSize();   // exp/lab: exact archive bytes (the encoder buffers 1 MiB)
++      ScreenCurve(pos + 1, os);   // exp/screen: exact archive size every 1 MB of stream
+       if (--prog_left == 0) {
+         prog_left = percent;
+         double frac = 100.0 * pos / input_bytes;
+@@ -637,6 +641,7 @@
+       ++pos;
+     }
+   }
++  lab::Drain();   // exp/lab: wait for the children
+   e.Flush();
+   run_mode::gram.Report("compress");
+   if (!MetablockInert()) {
+@@ -747,6 +752,39 @@
+   return true;
+ }
+ 
++
++// ---- screening harness (exp/screen; not part of any release) ----------
++// NEIF_SCREEN_BYTES=N codes only the first N bytes of the coder stream; the
++// stream header still carries the full length, so every length-dependent
++// part of the model behaves as in the full run.  The encoder keeps the coder
++// stream as <output>.stream; the self-extracting decoder writes the decoded
++// prefix to .screen_decoded and stops before the inverse transforms.
++#include <cstdlib>
++static bool g_screen_main = false;   // set only around the main stream's coding
++static unsigned long long ScreenBytes() {
++  if (!g_screen_main) return 0ULL;
++  const char* v = getenv("NEIF_SCREEN_BYTES");
++  return v ? strtoull(v, nullptr, 10) : 0ULL;
++}
++// NEIF_CURVE=<file>: after every 1,000,000 bytes of the main stream, one line
++// "<stream bytes> <archive bytes so far> <seconds since the first byte>"
++#include <ctime>
++static void ScreenCurve(unsigned long long pos, FILE* os) {
++  static FILE* cf = nullptr; static int init = 0; static struct timespec t0;
++  if (!g_screen_main) return;
++  lab::Tick(pos, os);   // exp/lab: fork experiments at checkpoints
++  if (!init) { init = 1; const char* v = getenv("NEIF_CURVE");
++    if (v) cf = fopen(v, "w"); clock_gettime(CLOCK_MONOTONIC, &t0); }
++  if (!cf || pos % 1000000ULL) return;
++  struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
++  fprintf(cf, "%llu %llu %.1f\n", pos, lab::g_out, (t.tv_sec - t0.tv_sec) + 1e-9 * (t.tv_nsec - t0.tv_nsec));
++  fflush(cf);
++}
++static unsigned long long ScreenLimit(unsigned long long n) {
++  const unsigned long long s = ScreenBytes();
++  return (s && s < n) ? s : n;
++}
++
+ bool RunCompression(bool enable_preprocess, const std::string& input_path,
+     const std::string& temp_path, const std::string& output_path,
+     FILE* dictionary, unsigned long long* input_bytes,
+@@ -821,10 +859,12 @@
+   HUGEPAGE_COLLAPSE("c-init");
+   malloc_trim(0);
+   console_progress::PhaseEnd();   // "pretraining ..." ends here
+-  Compress(temp_bytes, temp_in, data_out, output_bytes, &p);
+-  if (!MetablockInert()) dict_article::Pruefen();
++  Compress(ScreenLimit(temp_bytes), temp_in, data_out, output_bytes, &p);
++  if (!ScreenBytes() && !MetablockInert()) dict_article::Pruefen();
+   fclose(temp_in);
+   fclose(data_out);
++  if (ScreenBytes()) rename(temp_path.c_str(), (output_path + ".stream").c_str());
++  else
+   remove(temp_path.c_str());
+   return true;
+ }
+@@ -856,7 +896,15 @@
+     if (!temp_out) return false;
+ 
+     console_progress::PhaseEnd();   // "pretraining ..." ends here
+-    Decompress(*output_bytes, data_in, temp_out, &p);
++    Decompress(ScreenLimit(*output_bytes), data_in, temp_out, &p);
++    if (ScreenBytes()) {
++      fclose(data_in);
++      fclose(temp_out);
++      rename(temp_path.c_str(), ".screen_decoded");
++      fprintf(stderr, "screen: decoded %llu bytes to .screen_decoded\n",
++              ScreenLimit(*output_bytes));
++      exit(0);
++    }
+     // the inverse transforms of the main run take some minutes
+     if (dictionary_used) console_progress::Phase("postprocessing");
+     p.FreeFxcmMemory();
+@@ -1019,6 +1067,7 @@
+     dictionary = fopen(".dict", "rb");
+     isbn_check::after_at.an = true;
+ 
++    g_screen_main = true;
+     if (!RunDecompression(input_path, temp_path, output_path, dictionary,
+         &input_bytes, &output_bytes,
+         nullptr
+@@ -1133,6 +1182,7 @@
+     // run compression
+     input_path = ".ready4cmix";
+     dictionary = fopen(".dict", "rb");
++    g_screen_main = true;
+     if (!RunCompression(enable_preprocess, input_path, temp_path, output_path,
+         dictionary, &input_bytes, &output_bytes,
+         nullptr
+diff -ruN baseline/src/src/semantic_cache.h lab/src/src/semantic_cache.h
+--- a/semantic_cache.h	2026-12-03 15:03:26.333400055 +0000
++++ b/semantic_cache.h	2026-12-05 06:47:11.749382773 +0000
+@@ -53,7 +53,8 @@
+ constexpr int kB = 18;                 // bits per table
+ constexpr int kM = 15;                 // newest entries kept per bucket
+ constexpr int kFlip = 3;               // extra buckets per table
+-constexpr int kProbe = kFlip + 1;      // buckets read per table
++constexpr int kFlipMax = 6;            // exp/lab: knob semflip may raise the flips up to this
++constexpr int kProbe = kFlipMax + 1;   // bucket slots per table (array sizes); used: 1 + flips
+ constexpr int kNLog = 24;              // key ring of 2^kNLog entries
+ constexpr uint32_t kN = 1u << kNLog;
+ constexpr int kK = 32;                 // neighbours of a lookup

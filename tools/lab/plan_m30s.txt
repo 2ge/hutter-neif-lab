@@ -1,0 +1,5 @@
+# m30s wave: kM 30 / 8-B slots parent from 0; forks at 16 MB, 4 MB windows
+16000000 4000000 base -
+16000000 4000000 semflip_2 semflip=2
+16000000 4000000 semflip_6 semflip=6
+16000000 4000000 noreset noreset

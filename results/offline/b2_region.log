@@ -1,0 +1,8 @@
+markup density median 0.0000
+class 0 one W, all db        n=  7408 top1=0.4108 bits/byte=3.3604
+class 0 own W, own db        n=  7408 top1=0.4079 bits/byte=3.4238
+class 0 one W, own db        n=  7408 top1=0.4078 bits/byte=3.4250
+class 1 one W, all db        n=  4592 top1=0.5226 bits/byte=2.7934
+class 1 own W, own db        n=  4592 top1=0.5200 bits/byte=2.9330
+class 1 one W, own db        n=  4592 top1=0.5139 bits/byte=2.9168
+combined: one W 3.1434 | split 3.2360 bits/byte

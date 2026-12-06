@@ -1,0 +1,14 @@
+diff -ruN n9/src/src/semantic_cache.h n9b/src/src/semantic_cache.h
+--- a/semantic_cache.h	2026-12-05 07:48:03.655817980 +0000
++++ b/semantic_cache.h	2026-12-05 13:16:46.689994761 +0000
+@@ -67,8 +67,8 @@
+ constexpr int kQpE3 = 990;             // look up below
+ constexpr int kSpE3 = 950;             // store below
+ constexpr int kGqE3 = 900;             // a lookup below starts a follower generation
+-constexpr int kC1E3 = 833;             // similarity classes: s_max < C1, < C2, >= C2
+-constexpr int kC2E3 = 927;
++constexpr int kC1E3 = 840;   // exp/n9b: base 833 mapped by s_max quantile to the LDA key             // similarity classes: s_max < C1, < C2, >= C2
++constexpr int kC2E3 = 947;   // exp/n9b: base 927 mapped by quantile
+ // content
+ constexpr uint32_t kCen = 1048576;     // lookups of the running key mean
+ constexpr int kGap = 1024;             // neighbours lie at least kGap stream bytes back

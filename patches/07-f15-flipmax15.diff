@@ -1,0 +1,12 @@
+diff -ruN lab/src/src/semantic_cache.h f15/src/src/semantic_cache.h
+--- a/semantic_cache.h	2026-12-05 06:47:11.749382773 +0000
++++ b/semantic_cache.h	2026-12-05 18:46:47.509783923 +0000
+@@ -53,7 +53,7 @@
+ constexpr int kB = 18;                 // bits per table
+ constexpr int kM = 15;                 // newest entries kept per bucket
+ constexpr int kFlip = 3;               // extra buckets per table
+-constexpr int kFlipMax = 6;            // exp/lab: knob semflip may raise the flips up to this
++constexpr int kFlipMax = 15;           // exp/f15: semflip up to 16 (ex-gf 2.0 uses 15 flips)
+ constexpr int kProbe = kFlipMax + 1;   // bucket slots per table (array sizes); used: 1 + flips
+ constexpr int kNLog = 24;              // key ring of 2^kNLog entries
+ constexpr uint32_t kN = 1u << kNLog;

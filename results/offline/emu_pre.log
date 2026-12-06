@@ -1,0 +1,4 @@
+base     none L16B18M15 sk96 pre128 flips=3 n=2000 recall@32=0.275 cand=795 bits/byte=3.5901
+base     none L16B18M15 sk96 pre128 flips=6 n=2000 recall@32=0.339 cand=1358 bits/byte=3.5377
+base     none L16B18M15 sk96 pre256 flips=3 n=2000 recall@32=0.275 cand=795 bits/byte=3.5853
+base     none L16B18M15 sk96 pre256 flips=6 n=2000 recall@32=0.339 cand=1358 bits/byte=3.5191

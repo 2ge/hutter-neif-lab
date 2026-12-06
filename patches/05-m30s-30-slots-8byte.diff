@@ -1,0 +1,89 @@
+diff -ruN lab/src/src/predictor.cpp m30s/src/src/predictor.cpp
+--- a/predictor.cpp	2026-12-05 06:47:11.749382773 +0000
++++ b/predictor.cpp	2026-12-05 14:16:49.405147405 +0000
+@@ -732,25 +732,10 @@
+ // first slot of a bucket with the smallest entry counter (unsigned), as the
+ // scan "um = 0; if (e1[u] < e1[um]) um = u"; reads 16 slots, the 16th (the next
+ // bucket or the table's padding) does not count
+-static inline int SemOldest(const semantic_cache::Slot* sl) {
+-  static_assert(semantic_cache::kM == 15, "15 slots per bucket");
+-  const __m256i* v = (const __m256i*)sl;
+-  const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+-  // counters of slots 0..7 and 8..15 in slot order
+-  const __m256i e0 = _mm256_permutevar8x32_epi32(_mm256_unpacklo_epi64(
+-      _mm256_unpacklo_epi32(_mm256_loadu_si256(v), _mm256_loadu_si256(v + 1)),
+-      _mm256_unpacklo_epi32(_mm256_loadu_si256(v + 2), _mm256_loadu_si256(v + 3))), perm);
+-  __m256i e1 = _mm256_permutevar8x32_epi32(_mm256_unpacklo_epi64(
+-      _mm256_unpacklo_epi32(_mm256_loadu_si256(v + 4), _mm256_loadu_si256(v + 5)),
+-      _mm256_unpacklo_epi32(_mm256_loadu_si256(v + 6), _mm256_loadu_si256(v + 7))), perm);
+-  e1 = _mm256_blend_epi32(e1, _mm256_set1_epi32(-1), 0x80);
+-  __m256i mn = _mm256_min_epu32(e0, e1);
+-  mn = _mm256_min_epu32(mn, _mm256_permute2x128_si256(mn, mn, 1));
+-  mn = _mm256_min_epu32(mn, _mm256_shuffle_epi32(mn, 0x4E));
+-  mn = _mm256_min_epu32(mn, _mm256_shuffle_epi32(mn, 0xB1));
+-  const unsigned k = (unsigned)_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(e0, mn))) |
+-                     ((unsigned)_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(e1, mn))) << 8);
+-  return __builtin_ctz(k);
++static inline int SemOldest(const semantic_cache::Slot* sl) {   // exp/m30*: scalar, first slot with the smallest counter
++  int um = 0;
++  for (int u = 1; u < semantic_cache::kM; ++u) if (sl[u].e1 < sl[um].e1) um = u;
++  return um;
+ }
+ // log-odds of a readout from its masses by bit value (part sums of the
+ // neighbours consistent with the prefix, SemPredBit) and its weight sum
+@@ -873,8 +858,7 @@
+       Slot* sl = s.slot + (((size_t)t << kB) + s.chb[t]) * kM;
+       const int um = SemOldest(sl);
+       sl[um].e1 = (uint32_t)s.nins + 1u;
+-      sl[um].s2 = s.c2;
+-      sl[um].s01 = s.c01;
++      sl[um].s0 = (uint32_t)s.c01;
+     }
+     s.epos[ri] = (uint32_t)(s.spos - 1);
+     ++s.nins;
+@@ -1062,7 +1046,7 @@
+       const uint32_t e1 = sl[u].e1;
+       if (e1 == 0u || (uint64_t)(e1 - 1u) < oldest) continue;
+       if ((uint64_t)(e1 - 1u) >= enear) continue;
+-      const int hm = __builtin_popcountll(q01 ^ sl[u].s01) + __builtin_popcount(q2 ^ sl[u].s2);
++      const int hm = __builtin_popcount((uint32_t)q01 ^ sl[u].s0);
+       s.cand_hm[nc] = (uint8_t)hm;
+       s.cand_e[nc] = e1 - 1u;
+       ++cnt[hm + 1];
+diff -ruN lab/src/src/semantic_cache.h m30s/src/src/semantic_cache.h
+--- a/semantic_cache.h	2026-12-05 06:47:11.749382773 +0000
++++ b/semantic_cache.h	2026-12-05 14:16:49.401147406 +0000
+@@ -51,14 +51,15 @@
+ constexpr int kD = 128;                // key dimensions
+ constexpr int kL = 16;                 // SimHash tables
+ constexpr int kB = 18;                 // bits per table
+-constexpr int kM = 15;                 // newest entries kept per bucket
++constexpr int kM = 30;                 // newest entries kept per bucket (exp/m30s: 30, lab 15)
+ constexpr int kFlip = 3;               // extra buckets per table
+ constexpr int kFlipMax = 6;            // exp/lab: knob semflip may raise the flips up to this
+ constexpr int kProbe = kFlipMax + 1;   // bucket slots per table (array sizes); used: 1 + flips
+ constexpr int kNLog = 24;              // key ring of 2^kNLog entries
+ constexpr uint32_t kN = 1u << kNLog;
+ constexpr int kK = 32;                 // neighbours of a lookup
+-constexpr int kSk = 96;                // sketch bits held in a slot
++constexpr int kSk = 32;   // exp/m30s: 32-bit sketch in an 8-byte slot (lab 96)
++//                // sketch bits held in a slot
+ constexpr int kSkGen = 128;            // sketch hyperplanes drawn (generator order)
+ constexpr int kKB = kD / 2;            // key bytes per ring entry (int4 pairs)
+ constexpr int kPf = 8;                 // buckets prefetched ahead of the scan
+@@ -97,12 +98,11 @@
+               kSpE3 <= kQpE3, "form");
+ 
+ // one bucket slot: entry counter + 1 (0 = empty) and its 96-bit sketch
+-struct Slot {
++struct Slot {   // exp/m30s: 8 bytes, counter + sketch bits 0..31
+   uint32_t e1;
+-  uint32_t s2;    // sketch bits 64..95
+-  uint64_t s01;   // sketch bits 0..63
++  uint32_t s0;
+ };
+-static_assert(sizeof(Slot) == 16, "slot layout");
++static_assert(sizeof(Slot) == 8, "slot layout");
+ 
+ struct State {
+   uint8_t* key;     // kN x kKB (ring of int4 keys)

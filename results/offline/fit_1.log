@@ -1,0 +1,5 @@
+fit on 400,000 stores 13.0-25.0 MB
+int8 W: scale 425.0, |w| mean 24.4, zeros 0.015
+wrote n9_w_holdout.h
+lda64 floatW int8key         n= 20000 top1=0.4540 bits/byte=3.1532
+lda64 int8W int8key          n= 20000 top1=0.4551 bits/byte=3.1510

@@ -1,0 +1,12 @@
+diff -ruN lab/src/src/semantic_cache.h p256/src/src/semantic_cache.h
+--- a/semantic_cache.h	2026-12-05 06:47:11.749382773 +0000
++++ b/semantic_cache.h	2026-12-05 19:16:32.130459593 +0000
+@@ -77,7 +77,7 @@
+ constexpr int kWhLog = 25;             // stream history ring of 2^kWhLog bytes
+ constexpr uint64_t kHist = (uint64_t)1 << kWhLog;
+ // re-ranking depth, end-stage learning rate and key mean
+-constexpr int kPre = 128;              // candidates re-ranked by the cosine
++constexpr int kPre = 256;              // exp/p256: candidates re-ranked by the cosine (lab 128)
+ constexpr int kLrE6 = 20000;           // AdaGrad base rate of the end stage in 1e-6
+ constexpr int kCalqE3 = 900;           // the running key mean counts lookups below this only
+ // end stage

@@ -1,0 +1,2 @@
+# local f15: fork 14 MB flips15, 4 MB window; N 18.5 MB
+14000000 4000000 flips15 semflip=16

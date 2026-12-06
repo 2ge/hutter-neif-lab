@@ -1,0 +1,16 @@
+records 13,781,537  lookups 13,781,537  stores 11,124,377
+db 2,240,913  queries 20,000
+base: pm1 128 int8 int4      n= 20000 top1=0.4446 bits/byte=3.2353
+pm1 128 float (no quant)     n= 20000 top1=0.4469 bits/byte=3.2318
+raw 192 (no proj)            n= 20000 top1=0.4543 bits/byte=3.2101
+pca128 int4                  n= 20000 top1=0.4502 bits/byte=3.2554
+pca128 whiten int4           n= 20000 top1=0.4515 bits/byte=3.4246
+lda128 int4                  n= 20000 top1=0.4541 bits/byte=3.2631
+lda64 int4                   n= 20000 top1=0.4465 bits/byte=3.2052
+lda32 int4                   n= 20000 top1=0.4295 bits/byte=3.2479
+lda48 int4                   n= 20000 top1=0.4415 bits/byte=3.2065
+lda96 int4                   n= 20000 top1=0.4507 bits/byte=3.2259
+lda64 int8                   n= 20000 top1=0.4502 bits/byte=3.1771
+lda64 float                  n= 20000 top1=0.4506 bits/byte=3.1776
+lda64 whitened-by-train-std int4 n= 20000 top1=0.4481 bits/byte=3.3365
+lda64 + pca64 int4 (equal RMS) n= 20000 top1=0.4496 bits/byte=3.3116

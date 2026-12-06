@@ -1,0 +1,2 @@
+# local p256 (kPre 256): fork at 14 MB, flips6 4 MB window (parent N 18.5 MB >= 18)
+14000000 4000000 flips6 semflip=7
