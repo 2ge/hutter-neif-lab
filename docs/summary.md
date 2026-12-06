@@ -2,7 +2,7 @@
 
 **Goal:** beat cmix-neif-2.0 (S = 93,388,956 B) by ≥ 1% → **S < 92,455,066**, so we need about **−934 KB**. Rules: 1 core, ≤ 10 GB RAM, time limit, no GPU, identical decode.
 
-**Verdict so far:** we built and validated the test machinery. The two cache changes that gain are real but small: about −40 B per MB together, roughly −40 KB on the full file. That is about 4% of what we need. Tuning neif's cache settings cannot reach the goal. The big levers are elsewhere: transformer quality, weight size, and buying time.
+**Final verdict:** we built and validated the test machinery. The CPU changes that gain are real but small: noreset + 6 flips ≈ −40 B/MB, ACT16 ≈ −90 B/MB, neif-3.1 container −35 KB; stacked ≈ −120 KB on the full file, about 13% of what we need. Tuning neif's cache settings cannot reach the goal. The big levers are elsewhere: transformer quality, weight size, and buying time.
 
 ## Confirmed gains (measured on real compression)
 
@@ -29,9 +29,8 @@
 
 **Lesson:** offline cache metrics (readout bits/byte) do not predict real compression. Only server or local runs decide.
 
-## Running now
-- **Local f15:** fork at 14 MB with **15 flips**, compared with 6 flips (−95 B) over 14→18 MB. Result about 04:00 UTC.
-- **Server:** none. The Hetzner box was cancelled 2026-12-05 20:25 UTC (bug, fixed).
+## Status
+Project closed 2026-12-06. Nothing running.
 
 ## What's left (ranked by potential)
 1. **Transformer quality.** About 1% CE ≈ 700 KB, the only lever big enough on its own:
@@ -41,15 +40,15 @@
 2. **Weights size:**
    - P1: rate-aware lossy re-rounding of the weights (offline, needs a quality check).
    - neif-3.1 container codec: **verified lossless**, −34.9 KB in S (the weights count twice). Their other parts (+1.8 KB code, −10.7 KB payload = rounding noise) don't transfer. Net ≈ −33 KB, stackable (GPL). Their full S (93,345,107) is still unverified: no full decode, and about 0.13 h over neif's time on the same CPU family.
-3. **NEIF_ACT16** (16-bit activations, from HutterPrize2): −0.074% on 3 MB, about −66 KB estimated, +2–8% time. **Ported** (exp/act16). Integer-exact, so Intel/AMD-safe, but PEXT is slow on Zen1/2. Local test 0→14.5 MB queued.
+3. **NEIF_ACT16** (16-bit activations, from HutterPrize2): −0.074% on 3 MB, about −66 KB estimated, +2–8% time. **Ported** (exp/act16). Integer-exact, so Intel/AMD-safe, but PEXT is slow on Zen1/2. Measured: −365 B at 18 MB (≈ −90 B/MB).
 4. **Buy time, then spend it on retrieval** (T3, D1 selective precision): only works if time is the binding limit.
-5. **Flips sweep 6 → 15 and its time cost** (running), plus the long run with noreset + flips.
+5. Flips: done, saturate at 6 (15 flips −99 vs 6 flips −95 over 14→18 MB). Time cost of flips not measured.
 6. Smaller ideas: P6 cache sharpness that grows with fill, A2 neighbour-vote mixer inputs, E1 predicting full-file gains from short windows.
 
 ## Spend and infrastructure
 - Cloud: **≈ $5.6 of $20** (RunPod pilot $0.27, Hetzner 19.3 h ≈ $5.3).
 - Fork lab: forks a running compressor and A/B tests settings; bit-identical between Hetzner and local.
-- This dashboard, and LEDGER.md (the full log).
+- Full log: docs/lab-notebook.md.
 
 ## Our mistakes (logged; each one fixed)
 - Synced sparse files → 233 GB of disk. Fixed: rsync excludes them.
